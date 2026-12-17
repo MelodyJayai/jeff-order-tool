@@ -23,6 +23,7 @@ export type OrderEventType =
   | "UNDO_WRITTEN_OFF";
 
 export type OrderRecord = {
+  alterations?: DeliveryQuantities | null;
   id: string;
   code: string;
   companyName: string;
@@ -127,6 +128,7 @@ export type MonthlyOrderStatistics = {
 };
 
 export type CreateOrdersInput = {
+  alterations?: DeliveryQuantities | null;
   submissionKey?: string;
   codes: string[];
   companyName: string;
@@ -164,6 +166,7 @@ export type ImportOrderInput = CreateOrdersInput & {
 };
 
 export type UpdateOrderInput = {
+  alterations?: DeliveryQuantities | null;
   id: string;
   expectedUpdatedAt?: string;
   companyName: string;

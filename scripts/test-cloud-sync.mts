@@ -88,6 +88,8 @@ try {
   const firstDb = new Database(firstSource);
   try {
     insertOrder(firstDb, "first local value");
+    firstDb.prepare("UPDATE orders SET quantity = 6, pant_quantity = 6, alterations_json = ? WHERE id = ?")
+      .run(JSON.stringify({ suitQuantity: 0, jacketQuantity: 0, pantQuantity: 3, vestQuantity: 0, coatQuantity: 0 }), "sync-order-a");
   } finally {
     firstDb.close();
   }
@@ -100,6 +102,9 @@ try {
   });
   assert.equal(first.status, "applied");
   assert.equal(first.created, 1);
+  const mixed = dbModule.getOrder("sync-order-a");
+  assert.equal(mixed?.pantQuantity, 6);
+  assert.equal(mixed.alterations?.pantQuantity, 3);
 
   const repeated = await service.processCloudSyncUpload({
     device: authenticated,

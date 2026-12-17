@@ -9,6 +9,7 @@ import {
   type ProductQuantityKey,
 } from "@/lib/catalog";
 import { chinaToday, cleanDate, nowIso, optionalDate } from "@/lib/date";
+import { validAlterations } from "@/lib/order-work";
 import { scheduleLocalCloudSync } from "@/lib/local-sync-scheduler";
 import type {
   AddOrderDeliveryInput,
@@ -29,6 +30,7 @@ import type {
 } from "@/lib/types";
 
 type OrderRow = {
+  alterations_json: string | null;
   id: string;
   code: string;
   company_name: string | null;
@@ -104,7 +106,7 @@ const DB_PATH = process.env.JEFF_ORDER_DB_PATH
 const BACKUP_DIR = process.env.JEFF_BACKUP_DIR
   ? path.resolve(process.env.JEFF_BACKUP_DIR)
   : path.join(path.dirname(DB_PATH), "backups");
-const SCHEMA_VERSION = "2026-10-21-v9-order-delete-tombstones";
+const SCHEMA_VERSION = "2026-12-17-v10-order-alterations";
 
 function productValues(input: Record<ProductQuantityKey, number>) {
   return {
@@ -405,6 +407,7 @@ function createOrdersTableSql(tableName: string) {
       pant_quantity INTEGER NOT NULL DEFAULT 0,
       vest_quantity INTEGER NOT NULL DEFAULT 0,
       coat_quantity INTEGER NOT NULL DEFAULT 0,
+      alterations_json TEXT,
       extra_fee INTEGER NOT NULL DEFAULT 0,
       registered_at TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'PENDING',
@@ -468,7 +471,7 @@ function rebuildOrdersWithoutGlobalCodeUnique(db: Database.Database) {
           delivery_request_note, delivery_request_updated_at,
           customer_name, product_name,
           quantity, suit_quantity, jacket_quantity, pant_quantity,
-          vest_quantity, coat_quantity, extra_fee, registered_at, status,
+          vest_quantity, coat_quantity, alterations_json, extra_fee, registered_at, status,
           written_off_at, returned_at, return_note,
           return_suit_quantity, return_jacket_quantity, return_pant_quantity,
           return_vest_quantity, return_coat_quantity, urgency,
@@ -481,7 +484,7 @@ function rebuildOrdersWithoutGlobalCodeUnique(db: Database.Database) {
           delivery_request_note, delivery_request_updated_at,
           customer_name, product_name,
           quantity, suit_quantity, jacket_quantity, pant_quantity,
-          vest_quantity, coat_quantity, extra_fee, registered_at, status,
+          vest_quantity, coat_quantity, alterations_json, extra_fee, registered_at, status,
           written_off_at, returned_at, return_note,
           return_suit_quantity, return_jacket_quantity, return_pant_quantity,
           return_vest_quantity, return_coat_quantity, urgency,
@@ -704,6 +707,7 @@ export function ensureDatabaseSchema(db: Database.Database) {
     "return_coat_quantity",
     "return_coat_quantity INTEGER NOT NULL DEFAULT 0",
   );
+  ensureColumn(db, "orders", "alterations_json", "alterations_json TEXT");
   rebuildOrdersWithoutGlobalCodeUnique(db);
   ensureOrderIndexes(db);
   db.exec(`
@@ -764,6 +768,7 @@ export function ensureDatabaseSchema(db: Database.Database) {
   recordMigration(db, "2026-07-14-v7-delivery-requests");
   recordMigration(db, "2026-08-03-v8-reusable-order-codes");
   recordMigration(db, "2026-10-21-v9-order-delete-tombstones");
+  recordMigration(db, SCHEMA_VERSION);
   setMeta(db, "schema_version", SCHEMA_VERSION);
   setMeta(db, "app_name", "jeff-order-tool");
 }
@@ -799,6 +804,13 @@ function toUrgency(value: string): UrgencyLevel {
   return "NORMAL";
 }
 
+function parseAlterations(value: unknown): DeliveryQuantities | undefined {
+  if (value == null) return;
+  const parsed = JSON.parse(String(value));
+  if (!parsed || typeof parsed !== "object") throw new Error("修改数量格式不正确");
+  return productValues(parsed);
+}
+
 function mapOrder(
   row: OrderRow,
   deliveries: OrderDeliveryRecord[] = [],
@@ -826,6 +838,7 @@ function mapOrder(
     firstDelivery: row.first_delivery ?? "",
     customerName: row.customer_name ?? "",
     quantity: row.quantity,
+    alterations: parseAlterations(row.alterations_json) ?? null,
     ...quantities,
     ...returnQuantities,
     registeredAt: row.registered_at,
@@ -1067,12 +1080,12 @@ function findOrdersByCompanyCode(
 ) {
   return db
     .prepare(
-      `SELECT id FROM orders
+      `SELECT id, alterations_json FROM orders
        WHERE lower(trim(code)) = lower(trim(@code))
          AND lower(trim(ifnull(company_name, ''))) = lower(trim(@companyName))
        ORDER BY created_at, id`,
     )
-    .all({ code, companyName }) as Array<{ id: string }>;
+    .all({ code, companyName }) as Array<{ id: string; alterations_json: string | null }>;
 }
 
 function duplicateLabel(companyName: string, code: string) {
@@ -1266,7 +1279,7 @@ export function createOrders(
       INSERT INTO orders (
         id, code, company_name, factory_name, first_delivery, customer_name, quantity,
         suit_quantity, jacket_quantity, pant_quantity, vest_quantity,
-        coat_quantity,
+        coat_quantity, alterations_json,
         request_suit_quantity, request_jacket_quantity, request_pant_quantity,
         request_vest_quantity, request_coat_quantity, delivery_request_date,
         delivery_request_note, delivery_request_updated_at,
@@ -1276,7 +1289,7 @@ export function createOrders(
       VALUES (
         @id, @code, @companyName, @factoryName, @firstDelivery, @customerName, @quantity,
         @suitQuantity, @jacketQuantity, @pantQuantity, @vestQuantity,
-        @coatQuantity,
+        @coatQuantity, @alterationsJson,
         @requestSuitQuantity, @requestJacketQuantity, @requestPantQuantity,
         @requestVestQuantity, @requestCoatQuantity, @deliveryRequestDate,
         @deliveryRequestNote, @deliveryRequestUpdatedAt,
@@ -1286,6 +1299,9 @@ export function createOrders(
     `);
     const quantities = productValues(input);
     const quantity = totalQuantity(quantities, input.quantity);
+    if (input.alterations && !validAlterations(quantities, input.alterations)) {
+      throw new Error("修改数量不能超过对应品类的合计");
+    }
     const deliveryRequest = input.deliveryRequest;
     const hasDeliveryRequest = Boolean(
       deliveryRequest &&
@@ -1320,6 +1336,7 @@ export function createOrders(
         customerName: input.customerName || null,
         quantity,
         ...quantities,
+        alterationsJson: input.alterations ? JSON.stringify(productValues(input.alterations)) : null,
         requestSuitQuantity: deliveryRequest?.suitQuantity ?? 0,
         requestJacketQuantity: deliveryRequest?.jacketQuantity ?? 0,
         requestPantQuantity: deliveryRequest?.pantQuantity ?? 0,
@@ -1406,7 +1423,7 @@ export function importOrders(input: ImportOrderInput[]): ImportOrdersResult {
       INSERT INTO orders (
         id, code, company_name, factory_name, first_delivery, customer_name, quantity,
         suit_quantity, jacket_quantity, pant_quantity, vest_quantity,
-        coat_quantity,
+        coat_quantity, alterations_json,
         request_suit_quantity, request_jacket_quantity, request_pant_quantity,
         request_vest_quantity, request_coat_quantity, delivery_request_date,
         delivery_request_note, delivery_request_updated_at,
@@ -1419,7 +1436,7 @@ export function importOrders(input: ImportOrderInput[]): ImportOrdersResult {
       VALUES (
         @id, @code, @companyName, @factoryName, @firstDelivery, @customerName, @quantity,
         @suitQuantity, @jacketQuantity, @pantQuantity, @vestQuantity,
-        @coatQuantity,
+        @coatQuantity, @alterationsJson,
         @requestSuitQuantity, @requestJacketQuantity, @requestPantQuantity,
         @requestVestQuantity, @requestCoatQuantity, @deliveryRequestDate,
         @deliveryRequestNote, @deliveryRequestUpdatedAt,
@@ -1442,6 +1459,7 @@ export function importOrders(input: ImportOrderInput[]): ImportOrdersResult {
           pant_quantity = @pantQuantity,
           vest_quantity = @vestQuantity,
           coat_quantity = @coatQuantity,
+          alterations_json = @alterationsJson,
           request_suit_quantity = @requestSuitQuantity,
           request_jacket_quantity = @requestJacketQuantity,
           request_pant_quantity = @requestPantQuantity,
@@ -1512,8 +1530,8 @@ export function importOrders(input: ImportOrderInput[]): ImportOrdersResult {
       const sourceId = item.sourceId?.trim() || "";
       const currentById = sourceId
         ? (db
-            .prepare("SELECT id FROM orders WHERE id = ? LIMIT 1")
-            .get(sourceId) as { id: string } | undefined)
+            .prepare("SELECT id, alterations_json FROM orders WHERE id = ? LIMIT 1")
+            .get(sourceId) as { id: string; alterations_json: string | null } | undefined)
         : undefined;
       const businessMatches = !sourceId
         ? findOrdersByCompanyCode(db, item.companyName, code)
@@ -1527,6 +1545,12 @@ export function importOrders(input: ImportOrderInput[]): ImportOrdersResult {
       }
 
       const current = currentById ?? businessMatches[0];
+      // An old CSV has no breakdown. Keep any saved split on re-import.
+      const alterations = item.alterations ?? parseAlterations(current?.alterations_json);
+      if (alterations && !validAlterations(quantities, alterations)) {
+        skipped.push(code + "：请核对修改数量和各品类合计");
+        continue;
+      }
       const existingDeliveryCount = current
         ? (
             db
@@ -1587,6 +1611,7 @@ export function importOrders(input: ImportOrderInput[]): ImportOrdersResult {
         customerName: item.customerName || null,
         quantity,
         ...quantities,
+        alterationsJson: alterations ? JSON.stringify(productValues(alterations)) : null,
         requestSuitQuantity: importedRequest?.suitQuantity ?? 0,
         requestJacketQuantity: importedRequest?.jacketQuantity ?? 0,
         requestPantQuantity: importedRequest?.pantQuantity ?? 0,
@@ -1847,6 +1872,7 @@ export function importOrdersFromSqliteBackup(sourcePath: string) {
           firstDelivery: textValue(row, "first_delivery"),
           customerName: textValue(row, "customer_name"),
           quantity: positiveValue(row, "quantity", 1),
+          alterations: parseAlterations(row.alterations_json),
           suitQuantity: positiveValue(row, "suit_quantity"),
           jacketQuantity: positiveValue(row, "jacket_quantity"),
           pantQuantity: positiveValue(row, "pant_quantity"),
@@ -1892,9 +1918,15 @@ export function importOrdersFromSqliteBackup(sourcePath: string) {
       return { created: 0, updated: 0, skipped: ["没有找到可导入的订单号"] };
     }
 
-    const imported = importOrders(importRows);
-    importDeliveriesFromSqliteBackup(sourceDb);
-    return imported;
+    // Never attach deliveries to a row whose imported breakdown was rejected.
+    return getDb().transaction(() => {
+      const imported = importOrders(importRows);
+      if (imported.skipped.length) {
+        throw new Error("导入已撤销，请核对订单数据。" + imported.skipped[0]);
+      }
+      importDeliveriesFromSqliteBackup(sourceDb);
+      return imported;
+    })();
   } finally {
     sourceDb.close();
   }
@@ -1915,6 +1947,10 @@ export function updateOrder(input: UpdateOrderInput) {
   const now = nowIso();
   const quantities = productValues(input);
   const quantity = totalQuantity(quantities, input.quantity);
+  const alterations = input.alterations ?? current.alterations;
+  if (alterations && !validAlterations(quantities, alterations)) {
+    return "invalid_alterations" as const;
+  }
   const delivered = categorizedDeliveryTotals(current.deliveries);
   const belowDelivered = RETURN_QUANTITY_FIELDS.some(
     (item) => quantities[item.key] < delivered[item.key],
@@ -1953,6 +1989,7 @@ export function updateOrder(input: UpdateOrderInput) {
           pant_quantity = @pantQuantity,
           vest_quantity = @vestQuantity,
           coat_quantity = @coatQuantity,
+          alterations_json = @alterationsJson,
           registered_at = @registeredAt,
           status = @status,
           urgency = @urgency,
@@ -1967,6 +2004,7 @@ export function updateOrder(input: UpdateOrderInput) {
       factoryName: input.factoryName || null,
       quantity,
       ...quantities,
+      alterationsJson: alterations ? JSON.stringify(productValues(alterations)) : null,
       registeredAt: input.registeredAt,
       status,
       urgency: input.urgency,
@@ -2187,6 +2225,8 @@ export function orderContentHash(db: Database.Database, id: string) {
   const row = db.prepare("SELECT * FROM orders WHERE id = ?").get(id) as
     Record<string, unknown> | undefined;
   if (!row) return null;
+  // Preserve pre-upgrade deletion hashes for orders without a split.
+  if (row.alterations_json == null) delete row.alterations_json;
   const deliveries = db.prepare(
     "SELECT * FROM order_deliveries WHERE order_id = ? ORDER BY delivered_at, created_at, id",
   ).all(id) as Array<Record<string, unknown>>;

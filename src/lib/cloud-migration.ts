@@ -282,6 +282,8 @@ function orderSnapshots(db: Database.Database) {
     const companyName = String(order.company_name ?? "").trim();
     const key = identityKey(id);
     const businessKey = normalizedKey(companyName, code);
+    // Match orderContentHash and pre-upgrade sync baselines for legacy rows.
+    if (order.alterations_json == null) delete order.alterations_json;
     const hash = hashBuffer(
       JSON.stringify({
         order: cleanRecord(order, ORDER_HASH_IGNORED_COLUMNS),

@@ -1,6 +1,6 @@
 {
   "name": "jeff-order-tool",
-  "version": "0.1.32",
+  "version": "0.1.33",
   "scripts": {
     "dev": "next dev",
     "dev:lan": "next dev --hostname 0.0.0.0",
@@ -17,6 +17,7 @@
     "test:duplicate-orders": "tsx scripts/test-duplicate-orders.mts",
     "test:order-deletion": "tsx scripts/test-order-deletion.mts",
     "test:order-deletion-ui": "node scripts/test-order-deletion-ui.cjs",
+    "test:order-work": "tsx scripts/test-order-work.mts",
     "test:order-summaries": "tsx scripts/test-order-summaries.mts",
     "test:monthly-statistics": "tsx scripts/test-monthly-statistics.mts",
     "start:cloud": "node scripts/start-cloud.cjs",

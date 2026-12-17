@@ -9,6 +9,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
 import { calculateTotalQuantity, PRODUCT_COLUMNS } from "@/lib/catalog";
+import { csvAlterations, readOrderWork } from "@/lib/order-work";
 import { ensureActionAuthenticated } from "@/lib/auth";
 import { chinaToday, cleanDate, optionalDate } from "@/lib/date";
 import {
@@ -75,22 +76,6 @@ function positiveInt(formData: FormData, key: string, fallback = 1) {
 function nonNegativeInt(formData: FormData, key: string) {
   const value = Number.parseInt(text(formData, key), 10);
   return Number.isFinite(value) && value > 0 ? value : 0;
-}
-
-function productQuantities(formData: FormData) {
-  return PRODUCT_COLUMNS.reduce(
-    (values, item) => ({
-      ...values,
-      [item.key]: nonNegativeInt(formData, item.key),
-    }),
-    {
-      suitQuantity: 0,
-      jacketQuantity: 0,
-      pantQuantity: 0,
-      vestQuantity: 0,
-      coatQuantity: 0,
-    },
-  );
 }
 
 function deliveryProductQuantities(formData: FormData) {
@@ -388,6 +373,7 @@ function csvImportRows(csvText: string): ImportOrderInput[] {
           "early delivery",
         ]),
         customerName: rowValue(row, ["客户", "客户名", "customer", "customer name"]),
+        alterations: csvAlterations((label) => rowValue(row, [label])),
         suitQuantity: csvInt(rowValue(row, ["套装", "suit set", "suit"])),
         jacketQuantity: csvInt(rowValue(row, ["单衫", "shirt", "top"])),
         pantQuantity: csvInt(rowValue(row, ["单裤", "pants"])),
@@ -459,7 +445,10 @@ export async function createOrdersAction(
     return result(false, "请先选择公司；不同公司可以使用相同订单号");
   }
 
-  const quantities = productQuantities(formData);
+  const quantities = readOrderWork(formData);
+  if (!quantities) {
+    return result(false, "请填写新做或修改数量，件数应为非负整数且合计至少为 1");
+  }
   const deliveryRequestQuantities =
     deliveryRequestProductQuantities(formData);
   const deliveryRequestNote = text(formData, "deliveryRequestNote");
@@ -550,13 +539,17 @@ export async function updateOrderAction(
     return result(false, "没有找到这条记录");
   }
 
+  const quantities = readOrderWork(formData);
+  if (!quantities) {
+    return result(false, "请填写新做或修改数量，件数应为非负整数且合计至少为 1");
+  }
   const updated = updateOrder({
     id,
     expectedUpdatedAt: text(formData, "expectedUpdatedAt") || undefined,
     companyName: text(formData, "companyName"),
     factoryName: text(formData, "factoryName"),
     quantity: positiveInt(formData, "quantity"),
-    ...productQuantities(formData),
+    ...quantities,
     registeredAt: cleanDate(text(formData, "registeredAt"), chinaToday()),
     urgency: urgency(formData),
     note: text(formData, "note"),
@@ -566,6 +559,10 @@ export async function updateOrderAction(
 
   if (updated === "updated") {
     return result(true, "已保存");
+  }
+
+  if (updated === "invalid_alterations") {
+    return result(false, "修改数量超过品类合计，请刷新并核对订单");
   }
 
   if (updated === "below_delivered") {
@@ -826,7 +823,7 @@ export async function markReturnedOrderAction(
   if (!isReturnWorkflowEnabled()) {
     return result(
       false,
-      "返厂功能当前已停用；修改单请在原订单号后加“改”并登记为新订单",
+      "返厂功能当前已停用，请在登记或订单详情的“修改”行填写改衣件数",
     );
   }
 
@@ -1009,7 +1006,7 @@ export async function importCsvAction(
   revalidatePath("/health");
 
   return result(
-    true,
+    imported.created + imported.updated > 0,
     `导入完成：新增 ${imported.created} 条，更新 ${imported.updated} 条；导入前已自动备份 ${backupFilename}`,
     imported.skipped,
   );

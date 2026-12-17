@@ -46,10 +46,12 @@ import {
   calculateTotalQuantity,
   productSummary,
 } from "@/lib/catalog";
+import { newWork } from "@/lib/order-work";
 import { COMPANY_OPTIONS, FACTORY_OPTIONS } from "@/lib/companies";
 import { formatDateTime } from "@/lib/date";
 import {
   deliveryTotals,
+  emptyQuantities,
   orderQuantity,
   remainingQuantities,
   remainingTotal,
@@ -518,6 +520,93 @@ function tableInputClass(extra = "") {
   return cn(
     "h-10 w-full border-0 bg-white px-2 text-sm text-zinc-950 outline-none transition focus:bg-zinc-50 focus:ring-2 focus:ring-inset focus:ring-zinc-300",
     extra,
+  );
+}
+
+function WorkQuantities({ order }: { order?: OrderRecord }) {
+  const [split, setSplit] = useState(!order || Boolean(order.alterations));
+  const [made, setMade] = useState(() => order ? newWork(order) : emptyQuantities());
+  const [altered, setAltered] = useState(() => order?.alterations ?? emptyQuantities());
+  const rows = [
+    { label: split ? "新做" : "原数量", values: made, set: setMade, prefix: "" },
+    ...(split ? [{ label: "修改", values: altered, set: setAltered, prefix: "alter." }] : []),
+  ];
+  const total = calculateTotalQuantity(made) + calculateTotalQuantity(altered);
+  const grid = "grid grid-cols-[54px_repeat(5,minmax(0,1fr))] items-center text-center";
+  const columns = !order && "grid-cols-[minmax(96px,1fr)_minmax(285px,2.6fr)]";
+  return (
+    <div className="overflow-hidden rounded-md border border-zinc-300">
+      <div className={cn("grid", columns)}>
+        {!order && (
+          <label className="flex min-w-0 flex-col border-r border-zinc-300">
+            <span className="bg-amber-50 py-2 text-center text-xs font-semibold text-zinc-700">
+              订单号
+            </span>
+            <input
+              name="codes"
+              className={tableInputClass("flex-1 border-t border-zinc-300 font-semibold")}
+              placeholder="输入订单号"
+              required
+            />
+          </label>
+        )}
+        <div>
+          <div className={cn(grid, "bg-amber-50 py-2 text-xs font-semibold text-zinc-700")}>
+            <span>类别</span>
+            {PRODUCT_COLUMNS.map(({ key, label }) => <span key={key}>{label}</span>)}
+          </div>
+          {rows.map((row) => (
+            <div key={row.prefix} className={cn(grid, "border-t border-zinc-300")}>
+              <span className={cn("text-xs font-semibold", row.prefix ? "text-teal-700" : "text-zinc-700")}>
+                {row.label}
+              </span>
+              {PRODUCT_COLUMNS.map(({ key, label }) => (
+                <div key={key} className="border-l border-zinc-200">
+                  <input
+                    name={row.prefix + key}
+                    type="number"
+                    min={0}
+                    step={1}
+                    inputMode="numeric"
+                    defaultValue={row.values[key] || ""}
+                    placeholder="0"
+                    className={tableInputClass("text-center font-medium [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none")}
+                    aria-label={row.label + label}
+                    onFocus={(event) => event.currentTarget.select()}
+                    onChange={(event) => {
+                      const value = event.currentTarget.valueAsNumber;
+                      row.set({ ...row.values, [key]: Number.isSafeInteger(value) && value > 0 ? value : 0 });
+                    }}
+                  />
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      </div>
+      {split ? (
+        <div
+          className={cn("grid border-t border-zinc-300 bg-zinc-50 py-1.5 text-xs font-medium text-zinc-600", columns)}
+          aria-live="polite">
+          {!order && <span className="text-center">共 {total} 件</span>}
+          <div className={grid}>
+            <span>{order ? "共 " + total : "合计"}</span>
+            {PRODUCT_COLUMNS.map(({ key }) => <span key={key}>{made[key] + altered[key]}</span>)}
+          </div>
+        </div>
+      ) : (
+        <div className="flex items-center justify-between border-t border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-600">
+          <span>旧单未区分新做和修改</span>
+          <button type="button" className="font-medium text-blue-700 hover:underline"
+            onClick={() => setSplit(true)}>拆分新做和修改</button>
+        </div>
+      )}
+      {split && order && !order.alterations && (
+        <p className="border-t border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+          原单共 {orderQuantity(order)} 件。把改衣件数从“新做”移到“修改”，核对合计后再保存。
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -1606,6 +1695,9 @@ function OrderRow({
         <span>登记 {order.registeredAt}</span>
         <span>出货 {writtenOffDateText(order, returnWorkflowEnabled)}</span>
         <span>数量 {orderQuantity(order)}</span>
+        {order.alterations && calculateTotalQuantity(order.alterations) > 0 && (
+          <span>新做 {quantitySummary(newWork(order)) || "0"} · 修改 {quantitySummary(order.alterations)}</span>
+        )}
         {order.deliveries.length > 0 ? (
           <span>
             累计实际已交 {quantitySummary(delivered) || uncategorizedDelivered(order)}
@@ -1734,6 +1826,12 @@ function MobileDetail({
         </div>
       </div>
 
+      {order.alterations && (
+        <div className="grid gap-1 text-sm">
+          <span>新做 {quantitySummary(newWork(order)) || "0"}</span>
+          <span>修改 {quantitySummary(order.alterations) || "0"}</span>
+        </div>
+      )}
       {summary ? (
         <div className="grid gap-2 text-sm">
           <div className="flex justify-between gap-3">
@@ -2134,6 +2232,7 @@ export function Workbench({
       "最近先交日期",
       "先交明细",
       "备注",
+      ...PRODUCT_COLUMNS.map(({ label }) => "修改" + label),
     ];
     const rows = filteredOrders.map((order) => {
       const delivered = deliveryTotals(order);
@@ -2182,6 +2281,7 @@ export function Workbench({
         order.deliveries.at(-1)?.deliveredAt ?? "",
         deliveryDetails || order.firstDelivery,
         order.note,
+        ...PRODUCT_COLUMNS.map(({ key }) => order.alterations ? String(order.alterations[key]) : ""),
       ];
     });
     const csv = [headers, ...rows]
@@ -2377,6 +2477,11 @@ export function Workbench({
             )}
           >
             {notice.message}
+            {notice.skipped?.length ? (
+              <div className="mt-1 text-amber-900">
+                跳过 {notice.skipped.length} 条，{notice.skipped.slice(0, 5).join("，")}
+              </div>
+            ) : null}
           </div>
         ) : null}
 
@@ -2423,47 +2528,7 @@ export function Workbench({
                   />
                   <input type="hidden" name="registeredAt" value={today} />
                   <input type="hidden" name="quantity" value="1" />
-                  <div className="overflow-x-auto rounded-md border border-zinc-300">
-                    <div className="grid min-w-[430px] grid-cols-[1.35fr_repeat(5,56px)] bg-amber-50 text-center text-xs font-semibold text-zinc-700">
-                      <div className="border-r border-b border-zinc-300 px-2 py-2">
-                        订单号
-                      </div>
-                      {PRODUCT_COLUMNS.map((item) => (
-                        <div
-                          key={item.key}
-                          className="border-r border-b border-zinc-300 px-2 py-2 last:border-r-0"
-                        >
-                          {item.label}
-                        </div>
-                      ))}
-                    </div>
-                    <div className="grid min-w-[430px] grid-cols-[1.35fr_repeat(5,56px)]">
-                      <div className="border-r border-zinc-300">
-                        <input
-                          name="codes"
-                          className={tableInputClass("font-semibold")}
-                          placeholder="输入订单号"
-                          required
-                        />
-                      </div>
-                      {PRODUCT_COLUMNS.map((item) => (
-                        <div
-                          key={item.key}
-                          className="border-r border-zinc-300 last:border-r-0"
-                        >
-                          <input
-                            name={item.key}
-                            type="number"
-                            min={0}
-                            inputMode="numeric"
-                            defaultValue={0}
-                            className={tableInputClass("text-center")}
-                            aria-label={item.label}
-                          />
-                        </div>
-                      ))}
-                    </div>
-                  </div>
+                  <WorkQuantities key={entryFormKey} />
                   <div className="grid gap-3 sm:grid-cols-2">
                     <Field label="公司">
                       <OptionSelect
@@ -2767,28 +2832,7 @@ export function Workbench({
                         />
                       </Field>
                     </div>
-                    <div className="flex min-h-11 flex-wrap items-center gap-x-4 gap-y-1 border-y border-zinc-200 bg-zinc-50 px-3 py-1.5">
-                      <span className="text-xs font-semibold text-zinc-600">
-                        细分类数量
-                      </span>
-                      {PRODUCT_COLUMNS.map((item) => (
-                        <label
-                          key={item.key}
-                          className="inline-flex items-center gap-1 text-xs font-medium text-zinc-600"
-                        >
-                          {item.label}
-                          <input
-                            name={item.key}
-                            type="number"
-                            min={0}
-                            inputMode="numeric"
-                            defaultValue={selected[item.key]}
-                            className="h-8 w-12 border-0 border-b border-zinc-300 bg-transparent px-1 text-center text-sm font-semibold text-zinc-950 outline-none transition focus:border-blue-600 focus:ring-0"
-                            aria-label={`${item.label}数量`}
-                          />
-                        </label>
-                      ))}
-                    </div>
+                    <WorkQuantities key={selected.updatedAt} order={selected} />
                     <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_170px] sm:items-end">
                       <Field label="备注">
                         <textarea
